@@ -113,8 +113,12 @@ uv run python pipeline.py ask "question"
 ### Language models
 
 The provider is set via the `LLM_PROVIDER`, `LLM_MODEL`, `LLM_URL` and `LLM_API_KEY`
-variables. To use `gemini`, set all four; for Ollama (default), only `LLM_MODEL` usually
-needs to change.
+variables. Calls use `langchain-openai` and `langchain-google-genai`; install the
+dependencies with `uv sync`. To use `gemini`, set provider, model, API key and
+`LLM_URL=https://generativelanguage.googleapis.com`; for Ollama (default), only
+`LLM_MODEL` usually needs to change. Gemini now uses the GenerateContent API. Legacy
+URLs ending in `/v1beta/interactions` are converted to the API base URL. Both
+providers support streaming through LangChain.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
@@ -135,7 +139,8 @@ provider default. With a local reasoning model, thinking takes most of the respo
 for qwen3.6:35b-a3b on Ollama, `none` reduced the answer from 71 s to 13 s.
 
 `openai` stands for any endpoint that speaks the OpenAI chat completions format. This
-includes local servers.
+includes local servers. `LLM_URL` accepts either the full chat-completions endpoint
+or its API base URL (for example, `http://localhost:11434/v1`).
 
 ### Example: local model with Ollama
 
