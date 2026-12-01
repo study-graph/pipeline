@@ -171,7 +171,7 @@ def parse_json(text):
         raise FormatError(f"response is not valid JSON: {text[:200]!r}") from None
 
 
-def generate_json(system, prompt, role="verify", temperature=0, timeout=120):
+def generate_json(system, prompt, role="verify", temperature=0, timeout=600):
     """-> the model's answer parsed as JSON. Deterministic by default (temperature 0).
 
     The instruction to answer in JSON is appended to the system instruction, because not

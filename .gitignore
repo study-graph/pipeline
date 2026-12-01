@@ -1,6 +1,7 @@
 # Corpus & generated artifacts
 data/corpus/
 data/runs/
+llm-api-benchmark/results/
 index/
 
 # Python
