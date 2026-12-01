@@ -1,9 +1,10 @@
 """Thin adapter around the language models of the pipeline.
 
 Only this module knows provider APIs, so the rest of the pipeline is independent of the
-models it uses. Two providers are supported:
+models it uses. Three providers are supported:
 
   gemini   Google Gemini through LangChain (GenerateContent API).
+  anthropic Claude through LangChain (Anthropic Messages API).
   openai   Any endpoint that speaks the OpenAI chat completions format. Besides OpenAI
            this covers local servers such as Ollama or LM Studio and most hosted
            gateways, so a local model needs no code change.
@@ -45,6 +46,7 @@ PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com",
                "gemini-3.8-flash", True),
     "openai": ("https://api.openai.com/v1/chat/completions", None, False),
+    "anthropic": ("https://api.anthropic.com", None, True),
 }
 
 # role -> prefix of its settings; the first role is the one every other role falls back to
@@ -101,6 +103,24 @@ def _chat(settings, temperature, as_json, timeout):
             chat = chat.bind(response_format={"type": "json_object"})
         return chat
 
+    if provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+
+        # The SDK appends /v1/messages to its base URL.
+        if base_url.endswith("/v1/messages"):
+            base_url = base_url[:-len("/v1/messages")]
+        options.update(base_url=base_url, api_key=key, max_tokens=8192,
+                       max_retries=0)
+        if reasoning == "none":
+            options["thinking"] = {"type": "disabled"}
+        elif reasoning is not None:
+            # Adaptive thinking/effort is opt-in and requires a compatible model.
+            options["reasoning_effort"] = reasoning
+        # New Claude models reject temperature, even without explicit thinking.
+        # Always leave it at the provider default, including JSON verification.
+        # JSON is instruction-based; generate_json adds the instruction and parses it.
+        return ChatAnthropic(**options)
+
     from langchain_google_genai import ChatGoogleGenerativeAI
 
     # Accept legacy Interactions URLs; the SDK now builds GenerateContent URLs.
@@ -127,7 +147,8 @@ def _error(settings, error):
 def generate(system, prompt, role="answer", temperature=None, timeout=120, as_json=False):
     """Return answer text through LangChain; None leaves temperature at provider default.
 
-    as_json requests OpenAI JSON mode. Use generate_json to also instruct and parse.
+    Anthropic always uses its default temperature. as_json requests OpenAI JSON mode.
+    Use generate_json to also instruct and parse.
     """
     settings = resolve(role)
     try:
@@ -142,7 +163,7 @@ def generate(system, prompt, role="answer", temperature=None, timeout=120, as_js
 
 
 def stream(system, prompt, role="answer", temperature=None, timeout=120):
-    """Yield answer text as LangChain streams it, for either provider."""
+    """Yield answer text as LangChain streams it, for any provider."""
     settings = resolve(role)
     produced = False
     try:
@@ -172,7 +193,7 @@ def parse_json(text):
 
 
 def generate_json(system, prompt, role="verify", temperature=0, timeout=600):
-    """-> the model's answer parsed as JSON. Deterministic by default (temperature 0).
+    """-> the model's answer parsed as JSON. Requests temperature 0 where supported.
 
     The instruction to answer in JSON is appended to the system instruction, because not
     every provider offers a JSON mode and some require the instruction even with one.

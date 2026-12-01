@@ -66,8 +66,8 @@ uv run python pipeline.py ask "Wie funktioniert der 3-way Handshake?"
 uv run python pipeline.py ask "..." --prompt-only      # print the prompt, call no model
 ```
 
-The answer is printed while the model writes it (streaming with the `openai` provider;
-with `gemini` it appears once complete). The retrieved chunks are numbered `[1]`, `[2]`, ... in the prompt and the model is told
+The answer is printed while the model writes it (streaming with all providers).
+The retrieved chunks are numbered `[1]`, `[2]`, ... in the prompt and the model is told
 to cite these numbers. After generation, every cited number is checked against the
 sources that were given. The output lists the cited sources with document, page and
 chunk id.
@@ -113,19 +113,20 @@ uv run python pipeline.py ask "question"
 ### Language models
 
 The provider is set via the `LLM_PROVIDER`, `LLM_MODEL`, `LLM_URL` and `LLM_API_KEY`
-variables. Calls use `langchain-openai` and `langchain-google-genai`; install the
+variables. Calls use `langchain-openai`, `langchain-google-genai` and
+`langchain-anthropic`; install the
 dependencies with `uv sync`. To use `gemini`, set provider, model, API key and
 `LLM_URL=https://generativelanguage.googleapis.com`; for Ollama (default), only
 `LLM_MODEL` usually needs to change. Gemini now uses the GenerateContent API. Legacy
-URLs ending in `/v1beta/interactions` are converted to the API base URL. Both
+URLs ending in `/v1beta/interactions` are converted to the API base URL. All
 providers support streaming through LangChain.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `LLM_PROVIDER` | `gemini` or `openai` | `openai` |
+| `LLM_PROVIDER` | `gemini`, `openai` or `anthropic` | `openai` |
 | `LLM_MODEL` | Model name | `qwen3.6:35b-a3b-q4_K_M` |
 | `LLM_URL` | Endpoint | `http://localhost:11434/v1/chat/completions` |
-| `LLM_API_KEY` | API key | Required for `gemini`, optional for `openai` |
+| `LLM_API_KEY` | API key | Required for `gemini` and `anthropic`, optional for `openai` |
 
 Claim decomposition and verification use their own role with settings
 `VERIFY_PROVIDER`, `VERIFY_MODEL`, `VERIFY_URL` and `VERIFY_API_KEY`. A setting that is not
@@ -134,7 +135,7 @@ only while both roles use the same provider. Verification can thus run on anothe
 than answer generation without code changes.
 
 `LLM_REASONING` and `VERIFY_REASONING` set how much a reasoning model thinks before it
-answers (`reasoning_effort` for `openai`, `thinking_level` for `gemini`). Unset leaves the
+answers (`reasoning_effort` for `openai` and `anthropic`, `thinking_level` for `gemini`). Unset leaves the
 provider default. With a local reasoning model, thinking takes most of the response time:
 for qwen3.6:35b-a3b on Ollama, `none` reduced the answer from 71 s to 13 s.
 
@@ -160,6 +161,30 @@ export LLM_URL=http://localhost:11434/v1/chat/completions
 export LLM_MODEL=gemma4:31b
 uv run python pipeline.py ask "question"
 ```
+
+### Example: Claude with Anthropic
+
+Set all four values in `.env` to replace the local Ollama configuration:
+
+```dotenv
+LLM_PROVIDER=anthropic
+LLM_MODEL=claude-sonnet-4-5
+LLM_URL=https://api.anthropic.com
+LLM_API_KEY=your-anthropic-api-key
+```
+
+`LLM_URL` also accepts the full endpoint `https://api.anthropic.com/v1/messages`.
+Leave `LLM_REASONING` unset unless the chosen model supports adaptive thinking and
+effort (`low`, `medium`, `high`, `xhigh`, `max`). `none` explicitly disables thinking
+on models that allow it. Anthropic always uses the provider's default temperature;
+temperature overrides are omitted because newer models reject the parameter.
+Responses have an output limit of 8192 tokens. JSON verification uses the existing
+JSON instruction and parser, not OpenAI JSON mode.
+
+To use Claude only for verification, set `VERIFY_PROVIDER=anthropic`,
+`VERIFY_MODEL=claude-sonnet-4-5` and `VERIFY_API_KEY=your-anthropic-api-key` instead.
+Its endpoint defaults to `https://api.anthropic.com` when `VERIFY_URL` is unset
+and answer generation uses another provider.
 
 ## LLM API benchmark
 
