@@ -161,6 +161,146 @@ export LLM_MODEL=gemma4:31b
 uv run python pipeline.py ask "question"
 ```
 
+## LLM API benchmark
+
+The scripts in `llm-api-benchmark/` compare response times of the DHBW endpoint and a
+local model. Each start benchmarks **one current configuration**, with five sequential
+runs by default. Run once per endpoint, then compare the two result folders.
+
+Install dependencies with `uv sync` and run the commands below from the repository root.
+Both benchmarks load the root `.env`; existing shell variables take priority. They do
+not modify the configuration.
+
+### Direct API benchmark (recommended for latency comparisons)
+
+```sh
+uv run python llm-api-benchmark/direct_benchmark.py
+```
+
+Sends **"Why is the sky blue?"** five times as independent requests, without a system
+prompt, conversation history, retrieval, claim extraction or verification. It uses the
+current `LLM_PROVIDER`, `LLM_MODEL`, `LLM_URL`, `LLM_API_KEY` and `LLM_REASONING` settings;
+`VERIFY_*` settings are not used. No document index is required.
+
+For a local OpenAI-compatible server, for example:
+
+```dotenv
+LLM_PROVIDER=openai
+LLM_MODEL=qwen3.6:35b-mlx
+LLM_URL=http://localhost:11434/v1
+LLM_API_KEY=
+```
+
+Use a model name actually available on your running local server. Remove the remote
+API key when switching to an unauthenticated local server. Set `LLM_REASONING` only if
+the model supports it; otherwise leave it unset.
+
+After the local run, change `.env` to your DHBW model, endpoint and credentials, then
+run the same command again. Record the folder name printed by each start.
+
+Optional settings:
+
+```sh
+uv run python llm-api-benchmark/direct_benchmark.py --runs 20 --timeout 300
+```
+
+`--timeout` is the per-request timeout in seconds (default: 120). `--output DIR` selects
+a new result directory; an existing directory is refused to prevent overwriting runs.
+
+### Pipeline benchmark: Ask + Verify
+
+```sh
+uv run python llm-api-benchmark/api_benchmark.py
+uv run python llm-api-benchmark/api_benchmark.py --question "Was ist TCP?" --runs 5
+```
+
+Requires an ingested index. The default question is "Wie funktioniert der 3-way
+Handshake?". Retrieval runs once before measurement, and all repetitions reuse the
+same retrieved sources. Each repetition generates an answer, extracts its claims and
+verifies them using the existing pipeline. `LLM_*` and `VERIFY_*` settings are preserved,
+including their normal fallbacks. For an endpoint comparison, make sure verification
+does not still point to a different endpoint through explicit `VERIFY_*` values.
+
+Additional options are `--index DIR` and `--output DIR`. Unlike the direct benchmark,
+the number and size of verification calls can vary with the generated claims and any
+format-recovery calls. Pipeline runs therefore measure the workflow, not a fixed API
+workload. Do not mix direct and pipeline runs in a latency comparison.
+
+### Results and CSV fields
+
+Each start creates a separate directory under `llm-api-benchmark/results/`:
+
+- Pipeline: `<UTC timestamp>/` with `runs.csv`, `api_calls.csv` and `summary.json`.
+- Direct: `direct_<UTC timestamp>/` with `runs.csv`, `answers.json` and `summary.json`.
+
+Generated results and diagrams are ignored by Git. `summary.json` records the model
+configuration (without API keys), measurements and statistics. The direct benchmark
+also saves the generated answers for inspection.
+
+| Field in `runs.csv` | Meaning |
+| --- | --- |
+| `endpoint` | Configured answer model name, not the endpoint URL |
+| `run` | Repetition number within this start |
+| `status` | `ok`, `failed`, or `incomplete` (pipeline only) |
+| `ask_s` | Ask phase including local processing; direct: same as `total_s` |
+| `verify_s` | Claim extraction and verification including local processing; pipeline only |
+| `total_s` | Whole measured repetition, excluding retrieval and result-file writes |
+| `api_s` | Sum of API-call durations; direct: the single request duration |
+| `api_calls` | Number of API calls, including failed calls and recovery calls |
+| `claims` | Number of extracted claims after completed verification; pipeline only |
+| `answer_chars` | Length of the generated answer in characters |
+| `error_type` | Exception class on failure; full error messages are not saved |
+
+All durations are in **seconds**. API timing measures the blocking call until the
+**complete response**, not the first token. It includes network and SDK overhead but
+excludes client construction. Phase/total timings also include local processing;
+the pipeline benchmark includes client construction in these timings, while the
+direct benchmark constructs and reuses its client before measurement.
+
+`failed` means a request or processing step raised an error. `incomplete` means the
+pipeline returned, but citations were invalid, no claims had usable evidence, or some
+verification verdicts were missing. In particular, zero extracted claims skips the
+verification probes: two calls can mean only Ask and claim extraction. A `claims` value
+of zero on a failed run does not prove that the answer contained no claims.
+
+Run statistics and plots use only `ok` runs. Statistics include mean, median, sample
+standard deviation and minimum/maximum. The pipeline's per-call statistics additionally
+include successful API calls from failed or incomplete runs. Both benchmarks exit with
+code 1 if any repetition fails or is incomplete.
+
+### Compare two runs with boxplots
+
+```sh
+uv run python llm-api-benchmark/plot_comparison.py LOCAL_RUN_ID DHBW_RUN_ID
+```
+
+Replace the placeholders with **only the folder names** under `llm-api-benchmark/results/`,
+including the `direct_` prefix for direct runs. The first argument is labelled "Lokales
+LLM", the second "DHBW-Endpunkt"; the script does not infer the endpoint from the model.
+
+The default metric is `api_s`. The PNG is saved directly in `llm-api-benchmark/results/`
+as `comparison_<local-run>_<dhbw-run>_<metric>.png`. Repeating the same plot command
+overwrites that diagram, not the original measurements.
+
+```sh
+uv run python llm-api-benchmark/plot_comparison.py LOCAL_RUN_ID DHBW_RUN_ID --show
+uv run python llm-api-benchmark/plot_comparison.py LOCAL_RUN_ID DHBW_RUN_ID --metric total_s --output comparison.png
+```
+
+Available metrics: `api_s`, `total_s`, `ask_s`, and `verify_s` (pipeline only). The
+diagram shows two boxes with quartiles, whiskers and the median line, **without mean
+markers, individual measurements or outlier markers**. `n` indicates the number of
+successful runs used. If either run has no successful measurements, no plot is created.
+
+### Interpreting a comparison
+
+There is no warm-up: the first request can include connection setup or model loading.
+Use the same benchmark type, question and comparable reasoning settings for both
+endpoints. Even the fixed direct question can produce different answer lengths and
+reasoning workloads; the comparison is response latency, not tokens per second.
+Five repetitions provide only a small sample. Increase `--runs` for a more stable
+distribution, and report failures alongside the successful-run statistics.
+
 ## Layout
 
 ```
@@ -173,6 +313,7 @@ answering/       answer with citations
 claimcal/        claims, verification, confidence, calibration
 data/            questions.txt; corpus/ and runs/ are local and not versioned
 docs/            details on single parts
+llm-api-benchmark/  direct and pipeline latency benchmarks, boxplot comparison
 ```
 
 Run all commands from the repository root, modules as `python -m <folder>.<module>`.
