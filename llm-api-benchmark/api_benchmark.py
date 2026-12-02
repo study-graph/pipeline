@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
 import llm
+from benchmark_usage import TOKEN_FIELDS, sum_tokens, token_counts, token_summary
 from answering import answer
 from claimcal import check
 from config import INDEX_DIR
@@ -66,15 +67,18 @@ def run_once(endpoint, number, question, chunks, calls):
         def invoke(self, messages):
             call = {"endpoint": endpoint["name"], "run": number,
                     "phase": phase, "call": len(own_calls) + 1, "status": "ok"}
+            call.update(dict.fromkeys(TOKEN_FIELDS))
             start = perf_counter()
             try:
-                return self.chat.invoke(messages)
+                response = self.chat.invoke(messages)
             except Exception as error:
                 call.update(status="failed", error_type=type(error).__name__)
                 raise
             finally:
                 call["seconds"] = perf_counter() - start
                 own_calls.append(call)
+            call.update(token_counts(response))
+            return response
 
     def timed_chat(settings, temperature, as_json, timeout):
         # Client construction/imports are not part of the API response measurement.
@@ -109,6 +113,7 @@ def run_once(endpoint, number, question, chunks, calls):
         row["total_s"] = perf_counter() - start
         row["api_calls"] = len(own_calls)
         row["api_s"] = sum(c["seconds"] for c in own_calls)
+        row.update(sum_tokens(own_calls))
         calls.extend(own_calls)
     return row
 
@@ -157,7 +162,9 @@ def main():
         write_csv(output / "runs.csv", rows)
         write_csv(output / "api_calls.csv", calls)
         print(f"  {row['status']}: gesamt {row['total_s']:.3f} s, "
-              f"API {row['api_s']:.3f} s ({row['api_calls']} Aufrufe)", flush=True)
+               f"API {row['api_s']:.3f} s ({row['api_calls']} Aufrufe), "
+               f"{row['total_tokens'] if row['total_tokens'] is not None else 'n/a'} Tokens",
+               flush=True)
 
     distributions = {}
     for endpoint in endpoints:
@@ -167,6 +174,7 @@ def main():
             metric: summary([r[metric] for r in successful])
             for metric in ("ask_s", "verify_s", "total_s", "api_s")
         }
+        distributions[name].update(token_summary(successful))
         for phase in ("ask", "verify"):
             distributions[name][f"{phase}_api_call_s"] = summary([
                 c["seconds"] for c in calls
@@ -201,6 +209,8 @@ def main():
             "Run statistics exclude failed/incomplete runs; call statistics include all successful calls.",
             "Answers/claims may differ between models, so verify workload can differ.",
             "Answer and verify use the current LLM_* and VERIFY_* configuration unchanged.",
+            "Tokens sum all API calls per run, including verification and format recovery.",
+            "Missing token usage in any call makes that run's count null, not a partial sum.",
         ],
         "summary": distributions, "runs": rows, "api_calls": calls,
     }

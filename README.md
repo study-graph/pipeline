@@ -272,6 +272,9 @@ also saves the generated answers for inspection.
 | `total_s` | Whole measured repetition, excluding retrieval and result-file writes |
 | `api_s` | Sum of API-call durations; direct: the single request duration |
 | `api_calls` | Number of API calls, including failed calls and recovery calls |
+| `input_tokens` | Provider-reported input tokens; pipeline: sum across all API calls |
+| `output_tokens` | Provider-reported output tokens; pipeline: sum across all API calls |
+| `total_tokens` | Total input and output tokens per run |
 | `claims` | Number of extracted claims after completed verification; pipeline only |
 | `answer_chars` | Length of the generated answer in characters |
 | `error_type` | Exception class on failure; full error messages are not saved |
@@ -281,6 +284,14 @@ All durations are in **seconds**. API timing measures the blocking call until th
 excludes client construction. Phase/total timings also include local processing;
 the pipeline benchmark includes client construction in these timings, while the
 direct benchmark constructs and reuses its client before measurement.
+
+Token counts come from the response's API usage metadata, not from character counts
+or a local tokenizer. Unknown counts are empty in CSV and `null` in JSON. Pipeline
+counts include Ask, claim extraction, verification and format-recovery calls; a count
+is only summed if every call reported it. `api_calls.csv` also records tokens per call.
+`summary.json` includes token distributions for successful runs with known counts.
+Cache and reasoning tokens follow the provider's accounting and are not added again;
+token counts are not necessarily the same as billable tokens or visible answer length.
 
 `failed` means a request or processing step raised an error. `incomplete` means the
 pipeline returned, but citations were invalid, no claims had usable evidence, or some
@@ -293,29 +304,34 @@ standard deviation and minimum/maximum. The pipeline's per-call statistics addit
 include successful API calls from failed or incomplete runs. Both benchmarks exit with
 code 1 if any repetition fails or is incomplete.
 
-### Compare two runs with boxplots
+### Compare runs with boxplots
 
 ```sh
-uv run python llm-api-benchmark/plot_comparison.py LOCAL_RUN_ID DHBW_RUN_ID
+uv run python llm-api-benchmark/plot_comparison.py result1 label1 result2 label2
+uv run python llm-api-benchmark/plot_comparison.py run1 "Local" run2 "DHBW" run3 "Claude"
+uv run python llm-api-benchmark/plot_comparison.py run1 "Modell A" --metric total_s --output comparison.png
 ```
 
-Replace the placeholders with **only the folder names** under `llm-api-benchmark/results/`,
-including the `direct_` prefix for direct runs. The first argument is labelled "Lokales
-LLM", the second "DHBW-Endpunkt"; the script does not infer the endpoint from the model.
+Provide run IDs with their labels as pairs. Replace `result1`, `result2` etc. with
+**only the folder names** under `llm-api-benchmark/results/`, including the `direct_`
+prefix for direct runs. You can compare any number of runs (minimum one, no upper limit).
 
-The default metric is `api_s`. The PNG is saved directly in `llm-api-benchmark/results/`
-as `comparison_<local-run>_<dhbw-run>_<metric>.png`. Repeating the same plot command
-overwrites that diagram, not the original measurements.
+The default metric is `api_s`. PNG files are saved in `llm-api-benchmark/results/`.
+Repeating the same plot command overwrites the diagram, not the original measurements.
 
 ```sh
-uv run python llm-api-benchmark/plot_comparison.py LOCAL_RUN_ID DHBW_RUN_ID --show
-uv run python llm-api-benchmark/plot_comparison.py LOCAL_RUN_ID DHBW_RUN_ID --metric total_s --output comparison.png
+uv run python llm-api-benchmark/plot_comparison.py result1 label1 result2 label2 --show
 ```
 
 Available metrics: `api_s`, `total_s`, `ask_s`, and `verify_s` (pipeline only). The
-diagram shows two boxes with quartiles, whiskers and the median line, **without mean
+diagram shows boxes with quartiles, whiskers and the median line, **without mean
 markers, individual measurements or outlier markers**. `n` indicates the number of
-successful runs used. If either run has no successful measurements, no plot is created.
+successful runs used. If a run has no successful measurements, no plot is created.
+
+The same command automatically creates a **separate token graphic** with input, output 
+and total-token boxplots. Missing counts are excluded rather than treated as zero. 
+Older result folders without usage data still produce the time graphic; rerun the 
+benchmarks to collect tokens. `--token-output tokens.png` selects a custom token-graphic path.
 
 ### Interpreting a comparison
 

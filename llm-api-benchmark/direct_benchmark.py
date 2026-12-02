@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
 import llm
+from benchmark_usage import TOKEN_FIELDS, token_counts, token_summary
 
 QUESTION = "Why is the sky blue?"
 
@@ -63,6 +64,7 @@ def main():
         row = {"endpoint": settings[1], "run": number, "status": "ok",
                "ask_s": None, "total_s": None, "answer_chars": 0,
                "error_type": "", "api_calls": 1, "api_s": None}
+        row.update(dict.fromkeys(TOKEN_FIELDS))
         text = ""
         start = perf_counter()
         try:
@@ -71,6 +73,7 @@ def main():
                 response = chat.invoke([("human", QUESTION)])
             finally:
                 row["api_s"] = perf_counter() - start
+            row.update(token_counts(response))
             text = response.text.strip()
             if not text:
                 raise llm.LLMError("Response contains no text")
@@ -90,7 +93,8 @@ def main():
         (output / "answers.json").write_text(
             json.dumps(answers, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"  {row['status']}: {row['api_s']:.3f} s, "
-              f"{row['answer_chars']} Zeichen"
+               f"{row['answer_chars']} Zeichen, "
+               f"{row['total_tokens'] if row['total_tokens'] is not None else 'n/a'} Tokens"
               + (f" ({row['error_type']})" if row["error_type"] else ""), flush=True)
 
     stats = summary([row["api_s"] for row in rows if row["status"] == "ok"])
@@ -99,7 +103,8 @@ def main():
         "requested_runs": args.runs, "timeout_s": args.timeout,
         "endpoint": {"provider": settings[0], "model": settings[1],
                      "url": settings[2], "reasoning": settings[4]},
-        "summary": {"api_s": stats}, "runs": rows,
+        "summary": {"api_s": stats, **token_summary([
+            row for row in rows if row["status"] == "ok"])}, "runs": rows,
         "notes": [
             "One independent request per run; no retrieval, claims or verification.",
             "Latency is measured until the full response, not the first token.",
@@ -107,6 +112,7 @@ def main():
             "No warm-up; first request may include connection setup and model loading.",
             "Statistics exclude failed requests.",
             "Same question does not guarantee equal output length or reasoning effort.",
+            "Tokens are provider-reported; missing usage is null, not zero.",
         ],
     }
     (output / "summary.json").write_text(
