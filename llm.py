@@ -1,15 +1,16 @@
 """Thin adapter around the language models of the pipeline.
 
 Only this module knows provider APIs, so the rest of the pipeline is independent of the
-models it uses. Two providers are supported:
+models it uses. Three providers are supported:
 
-  gemini   Google Gemini (Interactions API).
+  gemini   Google Gemini through LangChain (GenerateContent API).
+  anthropic Claude through LangChain (Anthropic Messages API).
   openai   Any endpoint that speaks the OpenAI chat completions format. Besides OpenAI
            this covers local servers such as Ollama or LM Studio and most hosted
            gateways, so a local model needs no code change.
 
 Each call is made in a role. The role "answer" writes the answers; the role "verify"
-decomposes and checks them. Each role is configured by four settings, taken from the
+decomposes and checks them. Each role is configured by five settings, taken from the
 environment with priority and otherwise from config.py:
 
   role answer:  LLM_PROVIDER     LLM_MODEL     LLM_URL     LLM_API_KEY     LLM_REASONING
@@ -28,8 +29,6 @@ of one provider is never sent to another. Example of a local model:
 import json
 import os
 import re
-import urllib.error
-import urllib.request
 
 import config
 
@@ -42,44 +41,12 @@ class FormatError(LLMError):
     """The model answered, but not in the requested form."""
 
 
-def _gemini(system, prompt, model, key, temperature, as_json, reasoning):
-    # JSON is requested through the instruction only (see generate_json).
-    headers = {"x-goog-api-key": key, "Api-Revision": "2026-05-20"}
-    body = {"model": model, "system_instruction": system, "input": prompt}
-    config = {k: v for k, v in (("temperature", temperature), ("thinking_level", reasoning))
-              if v is not None}
-    if config:
-        body["generation_config"] = config
-
-    def text(data):
-        outputs = [s for s in data.get("steps", []) if s.get("type") == "model_output"]
-        blocks = outputs[-1].get("content", []) if outputs else []
-        return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-    return headers, body, text
-
-
-def _openai(system, prompt, model, key, temperature, as_json, reasoning):
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    body = {"model": model, "messages": [{"role": "system", "content": system},
-                                         {"role": "user", "content": prompt}]}
-    if temperature is not None:
-        body["temperature"] = temperature
-    if reasoning is not None:
-        body["reasoning_effort"] = reasoning
-    if as_json:
-        # The endpoint requires the word "JSON" in the messages; generate_json adds it.
-        body["response_format"] = {"type": "json_object"}
-
-    def text(data):
-        return data["choices"][0]["message"]["content"] or ""
-    return headers, body, text
-
-
-# provider -> (request builder, default endpoint, default model, key required)
+# provider -> (default API URL, default model, key required)
 PROVIDERS = {
-    "gemini": (_gemini, "https://generativelanguage.googleapis.com/v1beta/interactions",
+    "gemini": ("https://generativelanguage.googleapis.com",
                "gemini-3.8-flash", True),
-    "openai": (_openai, "https://api.openai.com/v1/chat/completions", None, False),
+    "openai": ("https://api.openai.com/v1/chat/completions", None, False),
+    "anthropic": ("https://api.anthropic.com", None, True),
 }
 
 # role -> prefix of its settings; the first role is the one every other role falls back to
@@ -104,7 +71,7 @@ def resolve(role):
     def value(name):
         return setting(f"{own}_{name}") or (setting(f"{base}_{name}") if inherit else None)
 
-    _, default_url, default_model, needs_key = PROVIDERS[provider]
+    default_url, default_model, needs_key = PROVIDERS[provider]
     model, url, key = value("MODEL") or default_model, value("URL") or default_url, \
         value("API_KEY")
     if not model:
@@ -114,83 +81,102 @@ def resolve(role):
     return provider, model, url, key, value("REASONING")
 
 
-def _open(role, system, prompt, temperature, as_json, timeout, stream=False):
-    """Send the request of a role. -> (open response, text extractor, provider, model, url)."""
-    provider, model, url, key, reasoning = resolve(role)
-    build = PROVIDERS[provider][0]
-    headers, body, text_of = build(system, prompt, model, key, temperature, as_json, reasoning)
-    if stream:
-        body["stream"] = True
-    request = urllib.request.Request(url, data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", **headers})
-    try:
-        return urllib.request.urlopen(request, timeout=timeout), text_of, provider, model, url
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
-        try:
-            detail = json.loads(detail)["error"]["message"]
-        except (ValueError, KeyError, TypeError):
-            pass
-        raise LLMError(f"{provider} {model}: HTTP {e.code}: {str(detail)[:300]}") from None
-    except (urllib.error.URLError, TimeoutError, ValueError) as e:
-        raise LLMError(f"{provider} {model} at {url}: {e}") from None
+def _chat(settings, temperature, as_json, timeout):
+    """Build a LangChain chat model using only this role's resolved settings."""
+    provider, model, url, key, reasoning = settings
+    base_url = url.rstrip("/")
+    options = {"model": model, "timeout": timeout}
+
+    if provider == "openai":
+        from langchain_openai import ChatOpenAI
+
+        # The SDK appends /chat/completions to its base URL.
+        if base_url.endswith("/chat/completions"):
+            base_url = base_url[:-len("/chat/completions")]
+        options.update(base_url=base_url, api_key=key or "local",
+                       temperature=temperature, max_retries=0,
+                       use_responses_api=False)
+        if reasoning is not None:
+            options["reasoning_effort"] = reasoning
+        chat = ChatOpenAI(**options)
+        if as_json:
+            chat = chat.bind(response_format={"type": "json_object"})
+        return chat
+
+    if provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+
+        # The SDK appends /v1/messages to its base URL.
+        if base_url.endswith("/v1/messages"):
+            base_url = base_url[:-len("/v1/messages")]
+        options.update(base_url=base_url, api_key=key, max_tokens=8192,
+                       max_retries=0)
+        if reasoning == "none":
+            options["thinking"] = {"type": "disabled"}
+        elif reasoning is not None:
+            # Adaptive thinking/effort is opt-in and requires a compatible model.
+            options["reasoning_effort"] = reasoning
+        # New Claude models reject temperature, even without explicit thinking.
+        # Always leave it at the provider default, including JSON verification.
+        # JSON is instruction-based; generate_json adds the instruction and parses it.
+        return ChatAnthropic(**options)
+
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    # Accept legacy Interactions URLs; the SDK now builds GenerateContent URLs.
+    if base_url.endswith("/v1beta/interactions"):
+        base_url = base_url[:-len("/v1beta/interactions")]
+    # Google counts the initial attempt: 1 disables retries, whereas 0 does not.
+    options.update(base_url=base_url, google_api_key=key,
+                   vertexai=False, max_retries=1)
+    if reasoning is not None:
+        options["thinking_level"] = reasoning
+    chat = ChatGoogleGenerativeAI(**options)
+    # Bind at call time so None leaves the provider's temperature default intact.
+    # Gemini JSON remains instruction-based, as in the original connector.
+    return chat.bind(temperature=temperature)
+
+
+def _error(settings, error):
+    provider, model, url, _, _ = settings
+    if isinstance(error, ImportError):
+        return LLMError("LangChain provider integration is missing; run uv sync")
+    return LLMError(f"{provider} {model} at {url}: {str(error)[:300]}")
 
 
 def generate(system, prompt, role="answer", temperature=None, timeout=120, as_json=False):
-    """-> the model's answer to prompt under the system instruction, as text.
+    """Return answer text through LangChain; None leaves temperature at provider default.
 
-    temperature None leaves the provider default. as_json asks the provider for a JSON
-    response where it supports that; use generate_json to also parse it.
+    Anthropic always uses its default temperature. as_json requests OpenAI JSON mode.
+    Use generate_json to also instruct and parse.
     """
-    response, text_of, provider, model, url = _open(role, system, prompt, temperature,
-                                                    as_json, timeout)
+    settings = resolve(role)
     try:
-        with response:
-            data = json.load(response)
-    except (TimeoutError, ValueError) as e:
-        raise LLMError(f"{provider} {model} at {url}: {e}") from None
-    try:
-        text = text_of(data).strip()
-    except (KeyError, IndexError, TypeError, AttributeError):
-        text = ""
+        chat = _chat(settings, temperature, as_json, timeout)
+        response = chat.invoke([("system", system), ("human", prompt)])
+        text = response.text.strip()
+    except Exception as e:
+        raise _error(settings, e) from None
     if not text:
-        raise LLMError(f"{provider} {model}: response contains no text")
+        raise LLMError(f"{settings[0]} {settings[1]}: response contains no text")
     return text
 
 
 def stream(system, prompt, role="answer", temperature=None, timeout=120):
-    """Yield the model's answer in pieces as it is generated.
-
-    Streams with the openai provider (server-sent events). The gemini provider yields the
-    whole answer as one piece, since its stream format is not implemented here.
-    """
-    if resolve(role)[0] != "openai":
-        yield generate(system, prompt, role, temperature, timeout)
-        return
-    response, _, provider, model, url = _open(role, system, prompt, temperature, False,
-                                              timeout, stream=True)
+    """Yield answer text as LangChain streams it, for any provider."""
+    settings = resolve(role)
     produced = False
     try:
-        with response:
-            for raw in response:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):        # blank lines and keep-alive comments
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                event = json.loads(data)
-                if "error" in event:
-                    raise LLMError(f"{provider} {model}: {str(event['error'])[:300]}")
-                choices = event.get("choices") or []
-                piece = (choices[0].get("delta") or {}).get("content") if choices else None
-                if piece:
-                    produced = True
-                    yield piece
-    except (TimeoutError, ValueError, urllib.error.URLError) as e:
-        raise LLMError(f"{provider} {model} at {url}: {e}") from None
+        chat = _chat(settings, temperature, False, timeout)
+        for chunk in chat.stream([("system", system), ("human", prompt)]):
+            piece = chunk.text
+            if piece:
+                produced = True
+                yield piece
+    except Exception as e:
+        raise _error(settings, e) from None
     if not produced:
-        raise LLMError(f"{provider} {model}: response contains no text")
+        raise LLMError(f"{settings[0]} {settings[1]}: response contains no text")
 
 
 JSON_NOTE = "Antworte ausschließlich mit gültigem JSON, ohne weiteren Text."
@@ -206,8 +192,8 @@ def parse_json(text):
         raise FormatError(f"response is not valid JSON: {text[:200]!r}") from None
 
 
-def generate_json(system, prompt, role="verify", temperature=0, timeout=120):
-    """-> the model's answer parsed as JSON. Deterministic by default (temperature 0).
+def generate_json(system, prompt, role="verify", temperature=0, timeout=600):
+    """-> the model's answer parsed as JSON. Requests temperature 0 where supported.
 
     The instruction to answer in JSON is appended to the system instruction, because not
     every provider offers a JSON mode and some require the instruction even with one.
