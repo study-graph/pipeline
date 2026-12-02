@@ -23,6 +23,7 @@ Up to WORKERS calls run at a time.
   python -m claimcal.verify claims.json chunks.json      # claims from claims.py, chunks as retrieved
 """
 import argparse
+import contextvars
 import json
 from concurrent.futures import ThreadPoolExecutor
 
@@ -127,8 +128,11 @@ def verify(claims, chunks, probes=tuple(PROBES), scope="cited", batch="probe",
     groups = [checkable] if batch == "probe" else [[item] for item in checkable]
     jobs = [(p, g) for p in probes for g in groups if g]
 
+    ctx = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        results = list(pool.map(lambda job: (job[0], judge(job[0], job[1], chunks)), jobs))
+        results = list(pool.map(
+            lambda job: ctx.run(lambda: (job[0], judge(job[0], job[1], chunks))), jobs
+        ))
     found = {p: {} for p in probes}
     for probe, verdicts in results:
         found[probe].update(verdicts)

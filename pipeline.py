@@ -14,6 +14,7 @@ import hashlib
 import sys
 from pathlib import Path
 
+import tracking
 from answering import answer
 from config import EMBED_MODEL, INDEX_DIR
 from ingest import chunker, clean, parse
@@ -29,28 +30,29 @@ def ingest(path, index=INDEX_DIR, count=None, force=False, save_steps=None):
     if not force and meta["docs"].get(doc, {}).get("sha256") == source_hash:
         return {"doc": doc, "status": "unchanged"}
 
-    text, kind, pages = parse.parse(path)
-    cleaned, stats = clean.clean(text)
-    chunks = chunker.chunk(cleaned, doc, count)
-    if save_steps:
-        save_steps = Path(save_steps)
-        save_steps.mkdir(parents=True, exist_ok=True)
-        (save_steps / f"{doc}.md").write_text(text, encoding="utf-8")
-        (save_steps / f"{doc}.clean.md").write_text(cleaned, encoding="utf-8")
-    if not chunks:
-        raise ValueError(f"{path}: no text found" + (" (scanned PDF? needs OCR)"
-                                                     if kind == "pdf" else ""))
+    with tracking.ingest_run(doc):
+        text, kind, pages = parse.parse(path)
+        cleaned, stats = clean.clean(text)
+        chunks = chunker.chunk(cleaned, doc, count)
+        if save_steps:
+            save_steps = Path(save_steps)
+            save_steps.mkdir(parents=True, exist_ok=True)
+            (save_steps / f"{doc}.md").write_text(text, encoding="utf-8")
+            (save_steps / f"{doc}.clean.md").write_text(cleaned, encoding="utf-8")
+        if not chunks:
+            raise ValueError(f"{path}: no text found" + (" (scanned PDF? needs OCR)"
+                                                         if kind == "pdf" else ""))
 
-    # Chunk ids are content hashes: a vector stored under the same id is still valid.
-    known = {c["id"]: old_vecs[i] for i, c in enumerate(old_chunks)} \
-        if meta["model"] == EMBED_MODEL else {}
-    new = [c for c in chunks if c["id"] not in known]
-    if new:
-        from retrieval import embedder                             # imported late: loading torch is slow
-        known.update(zip((c["id"] for c in new), embedder.encode([c["embed_text"] for c in new])))
-    store.put(index, doc, chunks, [known[c["id"]] for c in chunks], EMBED_MODEL, source_hash)
-    return {"doc": doc, "status": "ingested", "kind": kind, "pages": stats["pages"],
-            "sections": stats["sections"], "chunks": len(chunks), "embedded": len(new)}
+        # Chunk ids are content hashes: a vector stored under the same id is still valid.
+        known = {c["id"]: old_vecs[i] for i, c in enumerate(old_chunks)} \
+            if meta["model"] == EMBED_MODEL else {}
+        new = [c for c in chunks if c["id"] not in known]
+        if new:
+            from retrieval import embedder                             # imported late: loading torch is slow
+            known.update(zip((c["id"] for c in new), embedder.encode([c["embed_text"] for c in new])))
+        store.put(index, doc, chunks, [known[c["id"]] for c in chunks], EMBED_MODEL, source_hash)
+        return {"doc": doc, "status": "ingested", "kind": kind, "pages": stats["pages"],
+                "sections": stats["sections"], "chunks": len(chunks), "embedded": len(new)}
 
 
 def source_files(paths):
@@ -78,6 +80,7 @@ def main():
         sys.exit(answer.run(args))
 
     count, failed = chunker.token_counter(), 0
+    tracking.setup()
     for path in source_files(args.paths):
         try:
             r = ingest(path, args.index, count, args.force, args.save_steps)

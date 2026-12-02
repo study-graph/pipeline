@@ -25,3 +25,8 @@ VERIFY_URL = os.environ.get("VERIFY_URL")
 VERIFY_REASONING = os.environ.get("VERIFY_REASONING")
 
 CALIBRATION_FILE = os.environ.get("CALIBRATION_FILE", "calibration.json")
+
+MLFLOW_TRACKING_URI      = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000/")
+MLFLOW_EXPERIMENT_INGEST = os.environ.get("MLFLOW_EXPERIMENT_INGEST", "rag-ingest")
+MLFLOW_EXPERIMENT_ASK    = os.environ.get("MLFLOW_EXPERIMENT_ASK", "rag-ask")
+MLFLOW_ENABLED           = os.environ.get("MLFLOW_TRACKING", "1") not in ("0", "false", "off")

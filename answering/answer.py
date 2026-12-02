@@ -13,6 +13,7 @@ import json
 import sys
 
 import llm
+import tracking
 from claimcal import check
 from claimcal.claims import citations
 from config import INDEX_DIR
@@ -106,41 +107,43 @@ def print_check(result, threshold):
 
 def run(args):
     """Command line behaviour, shared with `python pipeline.py ask`. -> exit code."""
+    tracking.setup()
     question = " ".join(args.question)
-    try:
-        if args.prompt_only:
-            chunks = retrieve(question, args.index)
-            print(f"{INSTRUCTION}\n\n{build_prompt(question, chunks)}")
-            return 0
-        result = answer(question, args.index,
-                        on_text=lambda piece: print(piece, end="", flush=True))
-    except (ValueError, llm.LLMError) as e:
-        print(f"\nerror: {e}", file=sys.stderr)
-        return 1
-    print()
-    if result["cited"]:
-        print("\nQuellen:")
-        for n, c in result["cited"]:
-            print(f"[{n}] {where(c)}: {c['path']}  ({c['id']})")
-    if result["invalid"]:
-        print("\nWarnung: zitierte Quellen existieren nicht: "
-              + ", ".join(f"[{n}]" for n in result["invalid"]), file=sys.stderr)
-    if not result["cited"]:
-        print("\nWarnung: die Antwort zitiert keine der Quellen.", file=sys.stderr)
-    if args.verify:
-        print("\nPrüfe Aussagen ...", file=sys.stderr, flush=True)
+    with tracking.ask_run(question):
         try:
-            checked = check.check(result["answer"], result["retrieved"], question)
-            print_check(checked, args.threshold)
-            if args.save:
-                with open(args.save, "w", encoding="utf-8") as f:
-                    json.dump({"question": question, "answer": result["answer"],
-                               "chunks": result["retrieved"], **checked},
-                              f, ensure_ascii=False, indent=1)
-        except (ValueError, OSError, llm.LLMError) as e:
-            print(f"error: Prüfung fehlgeschlagen: {e}", file=sys.stderr)
-            return 3
-    return 2 if result["invalid"] else 0
+            if args.prompt_only:
+                chunks = retrieve(question, args.index)
+                print(f"{INSTRUCTION}\n\n{build_prompt(question, chunks)}")
+                return 0
+            result = answer(question, args.index,
+                            on_text=lambda piece: print(piece, end="", flush=True))
+        except (ValueError, llm.LLMError) as e:
+            print(f"\nerror: {e}", file=sys.stderr)
+            return 1
+        print()
+        if result["cited"]:
+            print("\nQuellen:")
+            for n, c in result["cited"]:
+                print(f"[{n}] {where(c)}: {c['path']}  ({c['id']})")
+        if result["invalid"]:
+            print("\nWarnung: zitierte Quellen existieren nicht: "
+                  + ", ".join(f"[{n}]" for n in result["invalid"]), file=sys.stderr)
+        if not result["cited"]:
+            print("\nWarnung: die Antwort zitiert keine der Quellen.", file=sys.stderr)
+        if args.verify:
+            print("\nPrüfe Aussagen ...", file=sys.stderr, flush=True)
+            try:
+                checked = check.check(result["answer"], result["retrieved"], question)
+                print_check(checked, args.threshold)
+                if args.save:
+                    with open(args.save, "w", encoding="utf-8") as f:
+                        json.dump({"question": question, "answer": result["answer"],
+                                   "chunks": result["retrieved"], **checked},
+                                  f, ensure_ascii=False, indent=1)
+            except (ValueError, OSError, llm.LLMError) as e:
+                print(f"error: Prüfung fehlgeschlagen: {e}", file=sys.stderr)
+                return 3
+        return 2 if result["invalid"] else 0
 
 
 if __name__ == "__main__":
